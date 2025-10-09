@@ -8,29 +8,393 @@
 (setq *przekroj_templates* nil)
 (setq *przekroj_profil* nil)
 
-(defun c:PRZEKROJ (/ *error* old_osmode pt_base parametry warstwy_jezdnia 
-                    warstwy_chodnik warstwy_pobocze elementy_przekroju)
+;; ====================================================================
+;; GŁÓWNA FUNKCJA RYSUJĄCA PRZEKRÓJ - KOMPLETNA
+;; ====================================================================
+;; ====================================================================
+;; GŁÓWNA FUNKCJA RYSUJĄCA PRZEKRÓJ - Z DEBUGOWANIEM
+;; ====================================================================
+
+(defun rysuj_przekroj (/ x_factor y_factor punkty_glowne punkty_osi 
+                       punkty_wymiarowe pt_temp lista_punktow
+                       x_current y_teren pt_kraw_top text_size
+                       pt_pobocze_start_l pt_pobocze_end_l
+                       pt_pobocze_start_p pt_pobocze_end_p 
+                       y_current pt_kraw_l pt_kraw_p pt_os)
   
-  ;; Obsługa błędów
-  (defun *error* (msg)
-    (if old_osmode (setvar "OSMODE" old_osmode))
-    (if (not (member msg '("Function cancelled" "quit / exit abort")))
-      (princ (strcat "\nBłąd: " msg))
+  (princ "\n=== START RYSUJ_PRZEKROJ ===")
+  
+  ;; Sprawdź czy pt_base istnieje
+  (if (not pt_base)
+    (progn
+      (princ "\nBŁĄD: pt_base jest nil!")
+      (exit)
     )
-    (princ)
   )
   
-  ;; Zapisz ustawienia
-  (setq old_osmode (getvar "OSMODE"))
-  (setvar "OSMODE" 0)
-  (setvar "HPCOLOR" "BYLAYER")
+  ;; Inicjalizacja zmiennych
+  (setq x_factor (/ (get_param "skala_poziom") 100.0))
+  (setq y_factor (/ (get_param "skala_pion") 100.0))
   
-  ;; Struktura parametrów
-  (setq parametry '())
-  (setq warstwy_jezdnia '())
-  (setq warstwy_chodnik '())
-  (setq warstwy_pobocze '())
-  (setq elementy_przekroju '())
+  (princ (strcat "\nx_factor: " (rtos x_factor 2 4)))
+  (princ (strcat "\ny_factor: " (rtos y_factor 2 4)))
+  
+  (setq punkty_glowne '())
+  (setq punkty_osi '())
+  (setq punkty_wymiarowe '())
+  
+  (setq y_teren (cadr pt_base))
+  
+  (princ "\n1. Inicjalizacja OK")
+  
+  ;; === LEWA STRONA ===
+  
+  (setq x_current (car pt_base))
+  
+  ;; Oblicz początkową pozycję x (skrajna lewa)
+  (if (> (get_param "glebokosc_rowu_l") 0)
+    (setq x_current (- x_current 
+                      (* (+ (get_param "szer_dna_rowu_l")
+                            (* 2 (get_param "nachylenie_skarpy") (get_param "glebokosc_rowu_l"))
+                            (get_param "szer_pobocza_l")
+                            (get_param "odstep_chodnika_l")
+                            (get_param "chodnik_szer_l")
+                            (if (> (get_param "kraweznik_l") 0) 0.15 0)) 
+                         x_factor)))
+    (setq x_current (- x_current 
+                      (* (+ (get_param "szer_pobocza_l")
+                            (get_param "odstep_chodnika_l")
+                            (get_param "chodnik_szer_l")
+                            (if (> (get_param "kraweznik_l") 0) 0.15 0)) 
+                         x_factor)))
+  )
+  
+  (princ "\n2. Obliczenia lewej strony OK")
+  
+  ;; Górna krawędź lewej skarpy
+  (setq pt_temp (list x_current y_teren 0))
+  (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+  (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  ;; Chodnik lewy
+  (if (> (get_param "chodnik_szer_l") 0)
+    (progn
+      (princ "\n3a. Rysowanie chodnika lewego")
+      (setq x_current (+ x_current (* (get_param "chodnik_szer_l") x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+      (setq punkty_osi (append punkty_osi (list x_current)))
+      
+      ;; Rysuj chodnik
+      (setq pt_ch_start (list (- x_current (* (get_param "chodnik_szer_l") x_factor))
+                              y_teren 0))
+      (if warstwy_chodnik
+        (rysuj_chodnik pt_ch_start x_factor y_factor "prawa" (get_param "chodnik_szer_l"))
+        (princ "\nUwaga: brak warstw chodnika")
+      )
+      
+      ;; Dodaj odstęp dla krawężnika jeśli jest
+      (if (> (get_param "kraweznik_l") 0)
+        (progn
+          (setq x_current (+ x_current (* 0.15 x_factor)))
+          (setq pt_temp (list x_current y_teren 0))
+          (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+        )
+      )
+    )
+    (princ "\n3b. Brak chodnika lewego")
+  )
+  
+  ;; Odstęp chodnika
+  (if (> (get_param "odstep_chodnika_l") 0)
+    (progn
+      (setq x_current (+ x_current (* (get_param "odstep_chodnika_l") x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+    )
+  )
+  
+  (princ "\n4. Chodniki OK")
+  
+  ;; Rów lewy (trapezowy)
+  (if (> (get_param "glebokosc_rowu_l") 0)
+    (progn
+      (princ "\n5a. Rysowanie rowu lewego")
+      ;; Skarpa wewnętrzna rowu
+      (setq x_current (+ x_current 
+                        (* (get_param "nachylenie_skarpy") 
+                           (get_param "glebokosc_rowu_l") 
+                           x_factor)))
+      (setq pt_temp (list x_current 
+                         (- y_teren (* (get_param "glebokosc_rowu_l") y_factor))
+                         0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+      
+      ;; Dno rowu
+      (setq x_current (+ x_current (* (get_param "szer_dna_rowu_l") x_factor)))
+      (setq pt_temp (list x_current 
+                         (- y_teren (* (get_param "glebokosc_rowu_l") y_factor))
+                         0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+      
+      ;; Skarpa zewnętrzna rowu
+      (setq x_current (+ x_current 
+                        (* (get_param "nachylenie_skarpy") 
+                           (get_param "glebokosc_rowu_l") 
+                           x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+    )
+    (princ "\n5b. Brak rowu lewego")
+  )
+  
+  ;; Pobocze lewe - początek
+  (setq x_current (- (car pt_base) (* (get_param "szer_pobocza_l") x_factor)))
+  (setq pt_pobocze_start_l (list x_current y_teren 0))
+  (setq punkty_glowne (append punkty_glowne (list pt_pobocze_start_l)))
+  (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_pobocze_start_l)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  (princ "\n6. Pobocze lewe OK")
+  
+  ;; Krawędź jezdni lewa
+  (setq x_current (car pt_base))
+  (setq y_current (+ y_teren (* (get_param "nachylenie_pobocza") 
+                                (get_param "szer_pobocza_l") 
+                                y_factor 0.01)))
+  (setq pt_kraw_l (list x_current y_current 0))
+  (setq pt_pobocze_end_l pt_kraw_l)
+  
+  ;; Rysuj krawężnik lewy jeśli jest
+  (if (and (> (get_param "kraweznik_l") 0) (> (get_param "chodnik_szer_l") 0))
+    (progn
+      (princ "\n7a. Rysowanie krawężnika lewego")
+      (setq pt_kraw_top (rysuj_kraweznik pt_kraw_l x_factor y_factor "lewa"))
+    )
+    (princ "\n7b. Brak krawężnika lewego")
+  )
+  
+  (setq punkty_glowne (append punkty_glowne (list pt_kraw_l)))
+  (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_kraw_l)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  ;; Oś drogi
+  (setq x_current (+ (car pt_base) (* (/ (get_param "szer_jezdni") 2.0) x_factor)))
+  (setq y_current (+ y_current (* (get_param "nachylenie_jezdni") 
+                                  (/ (get_param "szer_jezdni") 2.0) 
+                                  y_factor 0.01)))
+  (setq pt_os (list x_current y_current 0))
+  (setq punkty_glowne (append punkty_glowne (list pt_os)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  (princ "\n8. Oś drogi OK")
+  
+  ;; === PRAWA STRONA ===
+  
+  ;; Krawędź jezdni prawa
+  (setq x_current (+ (car pt_base) (* (get_param "szer_jezdni") x_factor)))
+  (setq y_current (+ y_teren (* (get_param "nachylenie_pobocza") 
+                                (get_param "szer_pobocza_p") 
+                                y_factor 0.01)))
+  (setq pt_kraw_p (list x_current y_current 0))
+  (setq pt_pobocze_start_p pt_kraw_p)
+  
+  ;; Rysuj krawężnik prawy jeśli jest
+  (if (and (> (get_param "kraweznik_p") 0) (> (get_param "chodnik_szer_p") 0))
+    (progn
+      (princ "\n9a. Rysowanie krawężnika prawego")
+      (setq pt_kraw_top (rysuj_kraweznik pt_kraw_p x_factor y_factor "prawa"))
+    )
+    (princ "\n9b. Brak krawężnika prawego")
+  )
+  
+  (setq punkty_glowne (append punkty_glowne (list pt_kraw_p)))
+  (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_kraw_p)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  ;; Pobocze prawe - koniec
+  (setq x_current (+ x_current (* (get_param "szer_pobocza_p") x_factor)))
+  (setq pt_pobocze_end_p (list x_current y_teren 0))
+  (setq punkty_glowne (append punkty_glowne (list pt_pobocze_end_p)))
+  (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_pobocze_end_p)))
+  (setq punkty_osi (append punkty_osi (list x_current)))
+  
+  (princ "\n10. Pobocze prawe OK")
+  
+  ;; Odstęp chodnika prawego
+  (if (> (get_param "odstep_chodnika_p") 0)
+    (progn
+      (setq x_current (+ x_current (* (get_param "odstep_chodnika_p") x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+    )
+  )
+  
+  ;; Rów prawy (trapezowy)
+  (if (> (get_param "glebokosc_rowu_p") 0)
+    (progn
+      (princ "\n11a. Rysowanie rowu prawego")
+      ;; Skarpa wewnętrzna rowu
+      (setq x_current (+ x_current 
+                        (* (get_param "nachylenie_skarpy") 
+                           (get_param "glebokosc_rowu_p") 
+                           x_factor)))
+      (setq pt_temp (list x_current 
+                         (- y_teren (* (get_param "glebokosc_rowu_p") y_factor))
+                         0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+      
+      ;; Dno rowu
+      (setq x_current (+ x_current (* (get_param "szer_dna_rowu_p") x_factor)))
+      (setq pt_temp (list x_current 
+                         (- y_teren (* (get_param "glebokosc_rowu_p") y_factor))
+                         0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+      
+      ;; Skarpa zewnętrzna rowu
+      (setq x_current (+ x_current 
+                        (* (get_param "nachylenie_skarpy") 
+                           (get_param "glebokosc_rowu_p") 
+                           x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_glowne (append punkty_glowne (list pt_temp)))
+    )
+    (princ "\n11b. Brak rowu prawego")
+  )
+  
+  ;; Dodaj krawężnik dla chodnika prawego jeśli jest
+  (if (> (get_param "kraweznik_p") 0)
+    (progn
+      (setq x_current (+ x_current (* 0.15 x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+    )
+  )
+  
+  ;; Chodnik prawy
+  (if (> (get_param "chodnik_szer_p") 0)
+    (progn
+      (princ "\n12a. Rysowanie chodnika prawego")
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_osi (append punkty_osi (list x_current)))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+      
+      (if warstwy_chodnik
+        (rysuj_chodnik pt_temp x_factor y_factor "prawa" (get_param "chodnik_szer_p"))
+        (princ "\nUwaga: brak warstw chodnika")
+      )
+      
+      (setq x_current (+ x_current (* (get_param "chodnik_szer_p") x_factor)))
+      (setq pt_temp (list x_current y_teren 0))
+      (setq punkty_wymiarowe (append punkty_wymiarowe (list pt_temp)))
+      (setq punkty_osi (append punkty_osi (list x_current)))
+    )
+    (princ "\n12b. Brak chodnika prawego")
+  )
+  
+  ;; Górna krawędź prawej skarpy
+  (if (not (> (get_param "glebokosc_rowu_p") 0))
+    (progn
+      (setq punkty_glowne (append punkty_glowne (list pt_pobocze_end_p)))
+    )
+  )
+  
+  (princ "\n13. Geometria kompletna")
+  
+  ;; Rysuj warstwy konstrukcyjne jezdni
+  (princ "\n14. Rysowanie warstw jezdni...")
+  (if warstwy_jezdnia
+    (rysuj_warstwy_jezdnia pt_kraw_l pt_os pt_kraw_p x_factor y_factor)
+    (princ " - brak warstw jezdni")
+  )
+  
+  ;; Rysuj warstwy konstrukcyjne poboczy
+  (princ "\n15. Rysowanie warstw poboczy...")
+  (if (and pt_pobocze_start_l pt_pobocze_end_l warstwy_pobocze)
+    (if (> (get_param "szer_pobocza_l") 0)
+      (rysuj_warstwy_pobocze pt_pobocze_start_l pt_pobocze_end_l x_factor y_factor "lewa")
+    )
+    (princ " - brak warstw pobocza lewego")
+  )
+  
+  (if (and pt_pobocze_start_p pt_pobocze_end_p warstwy_pobocze)
+    (if (> (get_param "szer_pobocza_p") 0)
+      (rysuj_warstwy_pobocze pt_pobocze_start_p pt_pobocze_end_p x_factor y_factor "prawa")
+    )
+    (princ " - brak warstw pobocza prawego")
+  )
+  
+  ;; Rysuj główny obrys przekroju
+  (princ "\n16. Rysowanie obrysu...")
+  (command "_LAYER" "_SET" "PRZEKROJ_GLOWNY" "")
+  (if punkty_glowne
+    (apply 'command (append '("_PLINE") punkty_glowne '("")))
+    (princ " - BŁĄD: brak punktów głównych!")
+  )
+  
+  ;; Rysuj teren istniejący
+  (princ "\n17. Rysowanie terenu...")
+  (command "_LAYER" "_SET" "TEREN_ISTNIEJACY" "")
+  (if (and punkty_glowne (> (length punkty_glowne) 0))
+    (command "_LINE" 
+      (list (- (car (car punkty_glowne)) (* 2.0 x_factor)) y_teren 0)
+      (list (+ (car (last punkty_glowne)) (* 2.0 x_factor)) y_teren 0)
+      ""
+    )
+    (princ " - BŁĄD: brak punktów głównych!")
+  )
+  
+  ;; Rysuj osie
+  (princ "\n18. Rysowanie osi...")
+  (if punkty_osi
+    (rysuj_osie punkty_osi y_teren x_factor y_factor)
+    (princ " - BŁĄD: brak punktów osi!")
+  )
+  
+  ;; Dodaj wymiary przy osiach
+  (princ "\n19. Dodawanie wymiarów...")
+  (if punkty_wymiarowe
+    (dodaj_wymiary_przy_osiach punkty_wymiarowe x_factor y_factor)
+    (princ " - BŁĄD: brak punktów wymiarowych!")
+  )
+  
+  ;; Rysuj elementy dodatkowe
+  (princ "\n20. Rysowanie elementów dodatkowych...")
+  
+  ;; Rysuj legendę
+  (princ "\n21. Rysowanie legendy...")
+  (if (and pt_base x_factor y_factor)
+    (progn
+      (princ "\nParametry legendy OK - rysowanie...")
+      (rysuj_legende pt_base x_factor y_factor)
+    )
+    (princ (strcat "\nBŁĄD legendy - pt_base:" 
+                   (if pt_base "OK" "NIL")
+                   " x_factor:" 
+                   (if x_factor (rtos x_factor 2 2) "NIL")
+                   " y_factor:"
+                   (if y_factor (rtos y_factor 2 2) "NIL")))
+  )
+  
+  ;; Dodaj tytuł
+  (princ "\n22. Dodawanie tytułu...")
+  (if (and pt_os text_size)
+    (progn
+      (setq text_size (* (get_param "wielkosc_tekstu") (/ x_factor 10.0)))
+      (command "_LAYER" "_SET" "TEKSTY" "")
+      (command "_TEXT" "J" "MC" 
+        (list (car pt_os) 
+              (+ y_teren (* 3.0 y_factor)) 0)
+        (* text_size 1.5) "0" 
+        (get_param "tytul_przekroju")
+      )
+    )
+    (princ " - BŁĄD: brak pt_os lub text_size")
+  )
+  
+  (princ "\n=== KONIEC RYSUJ_PRZEKROJ ===\n")
+)
   
   ;; ====================================================================
   ;; FUNKCJE POMOCNICZE
